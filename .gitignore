@@ -1,0 +1,26 @@
+node_modules/
+.vercel/
+.env
+.env.local
+.env.*.local
+*.log
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.sqlite-journal
+data/catalog.sqlite
+!data/catalog.sqlite.gz
+data/test-*.sqlite
+tmp/
+.DS_Store
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/local.properties
+android/**/build/
+android/signing/
+*.jks
+*.keystore
+*.apk
+dist/

@@ -1,0 +1,15 @@
+<resources>
+    <string name="widget_mini_name">Обложка и воспроизведение</string>
+    <string name="widget_wide_name">Книга и автор</string>
+    <string name="widget_square_name">Большая обложка</string>
+    <string name="widget_description">Продолжайте слушать последнюю книгу с того же места.</string>
+    <string name="widget_empty">Выберите книгу</string>
+    <string name="widget_app">ABooks</string>
+    <string name="widget_play">Продолжить</string>
+    <string name="widget_pause">Пауза</string>
+
+    <color name="widget_text">#24212B</color>
+    <color name="widget_primary">#6850A1</color>
+    <color name="widget_on_primary">#FFFFFF</color>
+    <item type="drawable" name="widget_surface">@drawable/widget_surface_day</item>
+</resources>

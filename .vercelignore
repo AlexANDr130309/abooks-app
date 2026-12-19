@@ -1,0 +1,14 @@
+.git
+.vercel
+node_modules
+tests
+tmp
+*.log
+.env
+.env.*
+data/catalog.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+android/
+dist/

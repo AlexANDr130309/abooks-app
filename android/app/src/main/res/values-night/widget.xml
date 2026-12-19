@@ -1,0 +1,6 @@
+<resources>
+    <color name="widget_text">#F7F1FF</color>
+    <color name="widget_primary">#CEB7FF</color>
+    <color name="widget_on_primary">#351E64</color>
+    <item type="drawable" name="widget_surface">@drawable/widget_surface_night</item>
+</resources>
