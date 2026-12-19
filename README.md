@@ -609,7 +609,7 @@ npm test                     # unit + API-тесты
 
 ```text
 src/index.ts                 точка входа Vercel Function (Hono)
-src/app.ts                   маршруты, CORS, опциональный API-ключ, обработка ошибок
+src/http-app.ts              маршруты, CORS, опциональный API-ключ, обработка ошибок
 src/db.ts                    доступ к SQLite: поиск, книга, жанры, метаданные (read-only)
 src/types.ts                 модели Book, Manifest и т.д.
 src/errors.ts                AppError / UpstreamError

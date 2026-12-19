@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { app } from '../src/app.js';
+import { app } from '../src/http-app.js';
 import { buildFtsIndex, createBookUpsert, initCrawlerDb, setMeta } from '../src/crawler/schema.js';
 import { closeDbForTests } from '../src/db.js';
 import { parseBookPage, parseListingPage } from '../src/source/bazaParser.js';
