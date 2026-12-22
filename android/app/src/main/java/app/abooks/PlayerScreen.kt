@@ -28,7 +28,7 @@ fun Chapters(voice:Voice,index:Int,close:()->Unit,pick:(Int)->Unit) {
 }
 
 @Composable
-fun PlayerScreen(now:Playing,close:()->Unit,details:()->Unit) {
+fun PlayerScreen(now:Playing,close:()->Unit,details:()->Unit,openTitle:()->Unit,openAuthor:()->Unit) {
     val book=now.book ?: return
     val voice=now.voice ?: return
     val marks by Playback.marks.collectAsState()
@@ -48,9 +48,9 @@ fun PlayerScreen(now:Playing,close:()->Unit,details:()->Unit) {
             Spacer(Modifier.height(20.dp))
             Binding(book,artwork,Modifier.clickable(onClick=details),true)
             Spacer(Modifier.height(26.dp))
-            Text(book.title,fontSize=25.sp,fontWeight=bold,letterSpacing=(-.6).sp,lineHeight=29.sp,
+            Text(book.title,Modifier.clickable(onClickLabel = "Открыть книгу или серию", onClick = openTitle),fontSize=25.sp,fontWeight=bold,letterSpacing=(-.6).sp,lineHeight=29.sp,
                 textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
-            Caption(book.author,Modifier.padding(top=6.dp))
+            AuthorLink(book,{openAuthor()},Modifier.padding(top=6.dp))
             Row(Modifier.clip(CircleShape).clickable{ panel="chapters" }.padding(12.dp,12.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 val track=voice.tracks.getOrNull(now.chapter)

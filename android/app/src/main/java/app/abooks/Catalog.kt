@@ -37,9 +37,22 @@ object Catalog {
             .addQueryParameter("limit", PAGE_SIZE.toString())
             .addQueryParameter("offset", start.toString())
         if (slug != null) url.addQueryParameter("genre", slug)
-        api(url.build()) { root ->
+        val result = api(url.build()) { root ->
             Results(root.getJSONArray("items").objects { it.toBook() }, root.getInt("total"))
         }
+        result.copy(items = EmbeddedCatalog.withRelationships(context, result.items))
+    }
+
+    suspend fun author(context: Context, name: String): List<Book> = withContext(Dispatchers.IO) {
+        EmbeddedCatalog.author(context, name)
+    }
+
+    suspend fun series(context: Context, book: Book): List<Book> = withContext(Dispatchers.IO) {
+        EmbeddedCatalog.series(context, book)
+    }
+
+    suspend fun withRelationships(context: Context, books: List<Book>): List<Book> = withContext(Dispatchers.IO) {
+        books.chunked(400).flatMap { EmbeddedCatalog.withRelationships(context, it) }
     }
 
     suspend fun genres(context: Context): List<Genre> = withContext(Dispatchers.IO) {
@@ -61,7 +74,11 @@ object Catalog {
                 .build()
             BookPage.parse(book, fetch(request))
         } else {
-            api("$apiBase/api/books/${book.id}/manifest".toHttpUrl(), ::parseManifest)
+            api("$apiBase/api/books/${book.id}/manifest".toHttpUrl(), ::parseManifest).let { manifest ->
+                manifest.copy(book = manifest.book.copy(seriesId = book.seriesId,
+                    cycle = manifest.book.cycle.ifBlank { book.cycle },
+                    cycleNumber = manifest.book.cycleNumber ?: book.cycleNumber))
+            }
         }
         if (result.voices.isEmpty()) throw IOException("У этой книги нет доступных аудиозаписей")
         result
@@ -137,7 +154,9 @@ object Catalog {
         coverUrl = text("coverUrl").takeIf(String::isNotBlank),
         description = text("description"),
         pageUrl = text("pageUrl"),
-        cycle = listOf(text("cycle"), text("cycleNumber")).filter(String::isNotBlank).joinToString(" · ")
+        cycle = text("cycle"),
+        cycleNumber = optInt("cycleNumber").takeIf { it > 0 },
+        authors = optJSONArray("authors")?.strings() ?: text("author").split(",").map { it.trim() }.filter { it.isNotBlank() }
     )
 
     private fun <T> JSONArray.objects(read: (JSONObject) -> T): List<T> =

@@ -203,7 +203,8 @@ object Downloads {
         manager.cancelUniqueWork("$DOWNLOADS/$bookId").result.get()
     }
 
-    fun remove(bookId: Int) = command(bookId) {
+    fun remove(bookId: Int, finishedVoice: Int? = null) = command(bookId) {
+        if (finishedVoice != null && entries.value[bookId]?.download?.voiceId != finishedVoice) return@command
         manager.cancelUniqueWork("$DOWNLOADS/$bookId").result.get()
         lock(bookId).withLock {
             if (!directory(app, bookId).deleteRecursively()) throw IOException()

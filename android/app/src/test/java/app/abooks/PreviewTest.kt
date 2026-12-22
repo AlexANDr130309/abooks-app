@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -27,6 +28,21 @@ class PreviewTest {
         val activity = controller.get()
         val page = runBlocking { EmbeddedCatalog.search(activity, "Пушкин", null, 0) }
         assertTrue(page.total > 0)
+        val sapkowski = runBlocking { Catalog.author(activity, "Сапковский Анджей") }
+        val witcher = seriesGroups(sapkowski).single { it.first().cycle == "Ведьмак" }
+        val series = runBlocking { Catalog.series(activity, witcher.first()) }
+        val works = editions(series)
+        assertEquals(1, works.first().number)
+        assertEquals("Последнее желание", works.first().books.first().title)
+        assertTrue(works.first().books.size > 1)
+        assertTrue(works.mapNotNull { it.number }.zipWithNext().all { (first, second) -> first <= second })
+        assertNull(works.last().number)
+        val star = runBlocking { Catalog.author(activity, "Стар Дана") }.first { it.cycle == "Измены" }
+        val starSeries = runBlocking { Catalog.series(activity, star) }
+        assertTrue(starSeries.all { "Стар Дана" in it.authors })
+        val levitsky = runBlocking { Catalog.author(activity, "Левицкий Андрей") }
+        assertTrue(levitsky.any { it.authors.size > 1 && "Левицкий Андрей" in it.authors })
+        assertTrue(levitsky.all { "Левицкий Андрей" in it.authors })
         val book = page.items.first().copy(coverUrl = null)
         val voice = Voice(1, "Чтец", listOf(Track(1, "1", "https://example.org/1.mp3")))
         Shelf.later(book)
@@ -54,6 +70,41 @@ class PreviewTest {
         val day = render(0)
         assertNotEquals(day, render(1))
         assertEquals(day, render(2))
+
+        val selected = works.first().books.first()
+        Shelf.saveVoice(selected, voice)
+        Playback.publish(Playing(selected, voice))
+        Listening.record(activity, selected, 59000)
+        assertTrue(runBlocking { Listening.recommendations(activity, Shelf.state.value) }.isEmpty())
+        Listening.record(activity, selected, 1000)
+        val suggestions = runBlocking { Listening.recommendations(activity, Shelf.state.value) }
+        assertTrue(suggestions.isNotEmpty())
+        assertFalse(suggestions.any { it.title == selected.title || (it.cycleNumber ?: 1) > 1 })
+        val collection = mutableIntStateOf(0)
+        activity.setContent {
+            ReaderTheme(if (collection.intValue == 0) "light" else "dark") { dark ->
+                key(collection.intValue) {
+                    Reader(if (collection.intValue == 2) 0 else 1, dark, if (collection.intValue == 0) "app.abooks.AUTHOR" else "app.abooks.SERIES")
+                }
+            }
+        }
+        fun capture(index: Int, filename: String) {
+            collection.intValue = index
+            repeat(18) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(70))
+                Thread.sleep(60)
+            }
+            val view = activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            System.getProperty("screens")?.let { folder ->
+                File(folder, filename).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+        capture(0, "author-preview.png")
+        capture(1, "series-preview.png")
+        capture(2, "suggestions.png")
         controller.pause().stop().destroy()
     }
 }

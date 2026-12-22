@@ -1,5 +1,7 @@
 package app.abooks
 
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -35,9 +37,20 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private var configuring = false
     private val handler = Handler(Looper.getMainLooper())
     private var lastSave = 0L
+    private var listeningSince = 0L
+    private var listeningTo: Book? = null
+
+    private fun accountTime() {
+        val start = listeningSince
+        val now = SystemClock.elapsedRealtime()
+        listeningSince = now
+        if (start > 0) listeningTo?.let { Listening.record(this, it, now - start) }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!player.isPlaying) return
+            if (SystemClock.elapsedRealtime() - listeningSince >= 15000) accountTime()
             snapshot(persist = SystemClock.elapsedRealtime() - lastSave >= 5000)
             handler.postDelayed(this, 500)
         }
@@ -59,7 +72,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, ChapterFactory(this))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 true,
@@ -70,7 +83,28 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .setSeekForwardIncrementMs(30_000)
             .build()
         player.addListener(this)
-        session = MediaSession.Builder(this, player).setSessionActivity(openPlayer).build()
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(openPlayer)
+            .setCallback(object : MediaSession.Callback {
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val saved = Playback.state.value.starting()
+                    val book = saved.book
+                    val voice = saved.voice
+                    if (book == null || voice == null || voice.tracks.isEmpty()) {
+                        return Futures.immediateFailedFuture(IllegalStateException("Нет книги для продолжения"))
+                    }
+                    val items = ChapterSources(applicationContext, book, voice).items()
+                    player.setPlaybackSpeed(saved.speed)
+                    loaded = voice
+                    Playback.publish(saved)
+                    return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
+                        items, saved.chapter, saved.position
+                    ))
+                }
+            }).build()
         addSession(session)
         Playback.service = this
     }
@@ -105,9 +139,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         configuring = true
         try {
             if (loaded !== voice) {
-                val sources = ChapterSources(applicationContext, book, voice).build()
+                val items = ChapterSources(applicationContext, book, voice).items()
                 loaded = voice
-                player.setMediaSources(sources, now.chapter, now.position)
+                player.setMediaItems(items, now.chapter, now.position)
             } else if (player.playbackState == Player.STATE_ENDED ||
                 player.currentMediaItemIndex != now.chapter || player.currentPosition != now.position
             ) {
@@ -146,12 +180,22 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         handler.removeCallbacks(ticker)
+        accountTime()
+        listeningTo = if (isPlaying) Playback.state.value.book else null
         if (isPlaying) handler.post(ticker)
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
             Playback.sleep(0)
+            val state = Playback.state.value
+            val book = state.book
+            val voice = state.voice
+            if (book != null && voice != null && loaded === voice &&
+                player.currentMediaItemIndex == voice.tracks.lastIndex && player.playerError == null) {
+                Listening.finish(this, book)
+                Downloads.remove(book.id, voice.voiceId)
+            }
         }
         snapshot()
     }
@@ -197,6 +241,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     override fun onDestroy() {
+        accountTime()
         snapshot()
         handler.removeCallbacks(ticker)
         player.removeListener(this)

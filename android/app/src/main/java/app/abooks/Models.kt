@@ -19,6 +19,9 @@ data class Book(
     val description: String = "",
     val pageUrl: String = "",
     val cycle: String = "",
+    val cycleNumber: Int? = null,
+    val authors: List<String> = author.split(",").map { it.trim() }.filter { it.isNotBlank() },
+    val seriesId: Int? = null,
 )
 data class Track(val index: Int, val title: String, val url: String)
 data class Voice(val voiceId: Int, val narrator: String, val tracks: List<Track>, val expiresAt: Long? = null)
@@ -30,12 +33,23 @@ fun Book.toJson(): JSONObject = JSONObject()
     .put("id", id).put("title", title).put("author", author).put("narrator", narrator)
     .put("genre", genre).put("durationSec", durationSec).put("coverUrl", coverUrl)
     .put("description", description).put("pageUrl", pageUrl).put("cycle", cycle)
+    .put("cycleNumber", cycleNumber ?: JSONObject.NULL)
+    .put("authors", JSONArray(authors))
+    .put("seriesId", seriesId ?: JSONObject.NULL)
 
 fun parseBook(json: JSONObject) = with(json) {
+    val author = optString("author")
+    val oldCycle = optString("cycle")
+    val legacy = if (!has("cycleNumber")) Regex("^(.*) · (\\d+)$").matchEntire(oldCycle) else null
     Book(getInt("id"), getString("title"), optString("author"), optString("narrator"),
         optString("genre"), optInt("durationSec"), optString("coverUrl").takeUnless { isNull("coverUrl") },
-        optString("description"), optString("pageUrl"), optString("cycle"))
+        optString("description"), optString("pageUrl"), legacy?.groupValues?.get(1) ?: oldCycle,
+        legacy?.groupValues?.get(2)?.toIntOrNull() ?: optInt("cycleNumber").takeIf { it > 0 },
+        optJSONArray("authors")?.strings() ?: author.split(",").map { it.trim() }.filter { it.isNotBlank() },
+        optInt("seriesId").takeIf { it > 0 })
 }
+
+internal fun JSONArray.strings() = List(length()) { optString(it).trim() }.filter { it.isNotBlank() }
 
 fun Voice.toJson(): JSONObject = JSONObject()
     .put("voiceId", voiceId).put("narrator", narrator).put("expiresAt", expiresAt)
@@ -51,7 +65,9 @@ fun parseVoice(json: JSONObject) = with(json) {
     }, if (isNull("expiresAt")) null else getLong("expiresAt"))
 }
 
-class ABooks : Application() {
+class ABooks : Application(), androidx.work.Configuration.Provider {
+    override val workManagerConfiguration by lazy { androidx.work.Configuration.Builder().build() }
+
     override fun onCreate() {
         super.onCreate()
         Shelf.init(this)

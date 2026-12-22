@@ -61,4 +61,14 @@ class CatalogTest {
         assertEquals(listOf("артем", "каменистый"), EmbeddedCatalog.tokens("Артём, Каменистый"))
         assertEquals(emptyList<String>(), EmbeddedCatalog.tokens("!?"))
     }
+
+    @Test fun oldSavedBooksKeepCycleNumberAndAuthors() {
+        val old = parseBook(JSONObject("""{"id":17,"title":"Книга","author":"Первый, Второй","cycle":"Цикл · 12"}"""))
+        assertEquals("Цикл", old.cycle)
+        assertEquals(12, old.cycleNumber)
+        assertEquals(listOf("Первый", "Второй"), old.authors)
+        assertEquals(old, parseBook(old.toJson()))
+        val unnumbered = old.copy(cycle = "Цикл · 12", cycleNumber = null)
+        assertEquals(unnumbered, parseBook(unnumbered.toJson()))
+    }
 }

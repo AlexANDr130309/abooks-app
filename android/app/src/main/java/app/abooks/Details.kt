@@ -13,10 +13,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 
 @Composable
-fun Details(original:Book,library:Library,download:Download?,close:()->Unit,player:()->Unit) {
+fun Details(original:Book,library:Library,download:Download?,close:()->Unit,player:()->Unit,
+    openSeries:(Book)->Unit,openAuthor:(Book)->Unit) {
     val id=original.id
     val stored=remember(id){Shelf.voices(id)}
-    var book by remember(id){mutableStateOf(Shelf.book(id) ?: original)}
+    var book by remember(id){mutableStateOf(original.copy(description = Shelf.book(id)?.description ?: original.description))}
     var voices by remember(id){mutableStateOf(stored)}
     var choice by remember(id){mutableStateOf(stored.firstOrNull()?.voiceId)}
     var retry by remember{mutableIntStateOf(0)}
@@ -44,9 +45,14 @@ fun Details(original:Book,library:Library,download:Download?,close:()->Unit,play
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
         Binding(book,138.dp,hero=true)
         Spacer(Modifier.height(2.dp))
-        Text(book.title,fontSize=25.sp,lineHeight=29.sp,fontWeight=bold,textAlign=TextAlign.Center)
-        Text(listOf(book.author,bookTime(book.durationSec)).filter{it.isNotBlank()}.joinToString("  ·  "),
-            color=muted,textAlign=TextAlign.Center)
+        Text(book.title, if(book.cycle.isNotBlank()) Modifier.clickable(onClickLabel = "Открыть серию") { openSeries(book) }
+            else Modifier, fontSize=25.sp,lineHeight=29.sp,fontWeight=bold,textAlign=TextAlign.Center)
+        AuthorLink(book,openAuthor,lines=4)
+        if(book.durationSec>0) Caption(bookTime(book.durationSec))
+        if(book.cycle.isNotBlank()) {
+            SeriesHeading(book) { openSeries(book) }
+            book.cycleNumber?.let { Caption("Книга $it в серии", color=colors.primary) }
+        }
         if(voices.size>1) LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             items(voices){v->FilterChip(voice==v,{choice=v.voiceId},
                 {Text(v.narrator.ifBlank{"Озвучка ${v.voiceId}"} + if(download?.voiceId==v.voiceId) " ↓" else "")})}
@@ -90,7 +96,6 @@ fun Details(original:Book,library:Library,download:Download?,close:()->Unit,play
         SheetRow(if(saved) "Убрать из отложенных" else "Послушать позже",saved,R.drawable.ic_time){Shelf.later(book)}
         if(voice!=null) SheetRow(amount(voice.tracks.size,"глава","главы","глав"),icon=R.drawable.ic_chapters){chapters=true}
         if(book.genre.isNotBlank()) Caption(book.genre,Modifier.fillMaxWidth(),3,colors.primary)
-        if(book.cycle.isNotBlank()) Title(book.cycle,Modifier.fillMaxWidth())
         if(book.description.isNotBlank()) Text(book.description,Modifier.fillMaxWidth(),lineHeight=24.sp)
         Spacer(Modifier.height(20.dp))
     }

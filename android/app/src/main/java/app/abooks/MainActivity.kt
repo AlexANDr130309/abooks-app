@@ -23,10 +23,20 @@ import kotlinx.coroutines.*
 import org.json.*
 
 class MainActivity : ComponentActivity() {
+    private val updater by viewModels<UpdateModel>()
     private var show by mutableIntStateOf(0)
+    private var requested by mutableStateOf("app.abooks.PLAYER")
+    override fun onStart() {
+        super.onStart()
+        updater.check(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == "app.abooks.PLAYER") show++
+        if (intent.action in listOf("app.abooks.PLAYER", "app.abooks.SERIES", "app.abooks.AUTHOR")) {
+            requested = intent.action ?: "app.abooks.PLAYER"
+            show++
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,7 +48,8 @@ class MainActivity : ComponentActivity() {
                     val style = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0,0)
                     enableEdgeToEdge(style,style)
                 }
-                Reader(show,dark)
+                Reader(show,dark,requested)
+                UpdateDialog(updater)
             }
         }
     }
@@ -48,14 +59,14 @@ private val tabs = listOf("Каталог","Библиотека","Позже")
 private val icons = listOf(R.drawable.ic_catalog,R.drawable.ic_library,R.drawable.ic_time)
 
 @Composable
-fun Reader(show:Int, dark:Boolean) {
+fun Reader(show:Int, dark:Boolean, requested:String = "app.abooks.PLAYER") {
     val context = LocalContext.current
     val library by Shelf.state.collectAsStateWithLifecycle()
     val now = Playback.state.collectAsStateWithLifecycle().value
     val downloads by Downloads.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableIntStateOf(if (now.book == null) 0 else 1) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var player by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var destinations by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var authorChoices by remember { mutableStateOf<Book?>(null) }
     var theme by remember { mutableStateOf(false) }
     var genres by remember { mutableStateOf(false) }
     var genre by remember { mutableStateOf<Genre?>(null) }
@@ -67,11 +78,59 @@ fun Reader(show:Int, dark:Boolean) {
     var offset by remember { mutableIntStateOf(0) }
     var reload by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
+    val revision by Listening.revision.collectAsStateWithLifecycle()
+    var suggestions by remember { mutableStateOf(emptyList<Book>()) }
+    LaunchedEffect(library, revision, tab, destinations) {
+        if (tab == 0 && destinations.isEmpty()) {
+            try {
+                suggestions = Listening.recommendations(context, library)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                suggestions = emptyList()
+            }
+        }
+    }
     val featured = remember {
         val data = JSONArray(context.assets.open("featured.json").bufferedReader().use { it.readText() })
         parseBook(data.getJSONObject((java.time.LocalDate.now().toEpochDay()%data.length()).toInt()))
     }
-    LaunchedEffect(show) { if (show > 0 && now.book != null) player = true }
+    val route = remember(destinations) { destinations.lastOrNull()?.let { JSONObject(it) } }
+    val screen = route?.optString("screen").orEmpty()
+    val authorName = route?.optString("name").orEmpty()
+    val book = remember(route) { route?.optJSONObject("book")?.let(::parseBook) }
+    fun navigate(screen: String, book: Book? = null, name: String? = null) {
+        val destination = JSONObject().put("screen", screen).put("book", book?.toJson()).put("name", name).toString()
+        if (destinations.lastOrNull() != destination) destinations = ArrayList(destinations + destination)
+    }
+    fun pop() {
+        if (destinations.isNotEmpty()) destinations = ArrayList(destinations.dropLast(1))
+    }
+    val open: (Book) -> Unit = { navigate("book", it) }
+    val openTitle: (Book) -> Unit = { navigate(if (it.cycle.isBlank()) "book" else "series", it) }
+    val openAuthor: (Book) -> Unit = { b ->
+        when (b.authors.size) {
+            0 -> if (b.author.isNotBlank()) navigate("author", b, b.author)
+            1 -> navigate("author", b, b.authors.single())
+            else -> authorChoices = b
+        }
+    }
+    val play = { navigate("player") }
+    LaunchedEffect(show) {
+        if (show > 0 && now.book != null) when (requested) {
+            "app.abooks.SERIES" -> openTitle(now.book)
+            "app.abooks.AUTHOR" -> openAuthor(now.book)
+            else -> play()
+        }
+    }
+    var savedMetadata by remember { mutableStateOf<Map<Int, Book>>(emptyMap()) }
+    LaunchedEffect(library) {
+        try {
+            savedMetadata = Catalog.withRelationships(context, (library.books + library.later).distinctBy(Book::id))
+                .associateBy(Book::id)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { savedMetadata = emptyMap() }
+    }
     LaunchedEffect(tab,query,genre,offline) {
         list.scrollToItem(0)
         offset = 0
@@ -91,23 +150,28 @@ fun Reader(show:Int, dark:Boolean) {
         catch(_:Exception){ failed = true }
         loading = false
     }
-    val open:(Book)->Unit = { selected = it.toJson().toString() }
-    val book = remember(selected) { selected?.let { parseBook(JSONObject(it)) } }
     val back = {
         when {
-            player -> player = false
-            selected != null -> selected = null
+            destinations.isNotEmpty() -> pop()
             query.isNotEmpty() -> query = ""
             else -> genre = null
         }
     }
-    BackHandler(player || selected != null || query.isNotEmpty() || (tab==0 && genre!=null)) { back() }
+    BackHandler(destinations.isNotEmpty() || query.isNotEmpty() || (tab==0 && genre!=null)) { back() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        if(player && now.book != null) {
-            PlayerScreen(now, { player=false }, { open(now.book); player=false })
+        if(screen=="player" && now.book != null) {
+            PlayerScreen(now, { pop() }, { open(now.book) }, { openTitle(now.book) }, { openAuthor(now.book) })
         } else {
             Box(Modifier.weight(1f)) {
-                if(book != null) Details(book,library,downloads[book.id], {selected=null}, {player=true})
+                if(screen=="book" && book != null) key(book.id) {
+                    Details(book, library, downloads[book.id], { pop() }, play, openTitle, openAuthor)
+                }
+                else if(screen=="author") key(authorName) {
+                    AuthorScreen(authorName, book, library, downloads, { pop() }, open, openTitle, openAuthor)
+                }
+                else if(screen=="series" && book != null) key(book.id) {
+                    SeriesScreen(book, library, downloads, { pop() }, open, openAuthor)
+                }
                 else Column {
                     Row(Modifier.fillMaxWidth().padding(20.dp,12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text(if(tab==2) "Послушать позже" else tabs[tab], Modifier.weight(1f),
@@ -128,19 +192,35 @@ fun Reader(show:Int, dark:Boolean) {
                         if(tab==0) IconButton({genres=true}) {Glyph(R.drawable.ic_filter,"Жанры")}
                     }
                     val items = if(tab==0) results.items else
-                        (if(tab==1) library.books else library.later).filter { b ->
+                        (if(tab==1) library.books else library.later).map { savedMetadata[it.id] ?: it }.filter { b ->
                             (tab!=1 || !offline || downloads[b.id]?.complete==true) &&
-                                listOf(b.title,b.author,b.narrator).joinToString(" ").contains(query,true)
+                                listOf(b.title,b.author,b.narrator,b.cycle).joinToString(" ").contains(query,true)
                         }
+                    val groups = items.groupBy { b -> if (b.cycle.isBlank()) "book:${b.id}" else b.seriesKey() }
                     LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(16.dp,16.dp)) {
                         if(tab==0 && genre!=null) item {
                             InputChip(true,{genre=null},{Text(genre!!.title)}, trailingIcon={Glyph(R.drawable.ic_close,"Все жанры",18.dp)})
                         }
-                        if(tab==0 && query.isEmpty() && genre==null) item {
-                            Feature(featured,false) { open(featured) }
+                        if (tab == 0 && query.isBlank() && genre == null) {
+                            item {
+                                val current = now.book
+                                if (current != null && now.fraction < 1f) {
+                                    Feature(current, true, play, { openTitle(current) }, openAuthor)
+                                } else {
+                                    Feature(featured, false, { open(featured) }, { openTitle(featured) }, openAuthor)
+                                }
+                            }
+                            if (suggestions.isNotEmpty()) {
+                                item { Heading("Рекомендации", Modifier.padding(5.dp, 14.dp)) }
+                                items(suggestions, key = { "suggestion:${it.id}" }) { suggestion ->
+                                    BookRow(suggestion, library.saved(suggestion.id), downloads[suggestion.id], true,
+                                        { open(suggestion) }, { Shelf.later(suggestion) },
+                                        { openTitle(suggestion) }, openAuthor)
+                                }
+                            }
                         }
                         if(tab==1 && query.isEmpty() && now.book!=null && !offline) item {
-                            Feature(now.book,true) { player=true }
+                            Feature(now.book,true,play,{ openTitle(now.book) },openAuthor)
                         }
                         if(tab==1) item {
                             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -152,8 +232,17 @@ fun Reader(show:Int, dark:Boolean) {
                             Heading(if(query.isEmpty() && genre==null) "Новинки" else if(loading) "Поиск" else
                                 amount(results.total,"книга","книги","книг"), Modifier.padding(5.dp,14.dp))
                         }
-                        items(items,key={it.id}) { b ->
-                            BookRow(b,library.saved(b.id),downloads[b.id],tab==0,{open(b)},{Shelf.later(b)})
+                        groups.forEach { (key, books) ->
+                            val first = books.first()
+                            if (first.cycle.isNotBlank()) {
+                                item("header:$key") { SeriesHeading(first) { openTitle(first) } }
+                                items(editions(books), key = { "edition:${it.books.first().id}" }) { group ->
+                                    EditionRow(group, null, library, downloads, true, open, openTitle, openAuthor)
+                                }
+                            } else item("book:${first.id}") {
+                                BookRow(first, library.saved(first.id), downloads[first.id], tab==0,
+                                    { open(first) }, { Shelf.later(first) }, { openTitle(first) }, openAuthor)
+                            }
                         }
                         item {
                             Box(Modifier.fillMaxWidth().padding(16.dp),contentAlignment=Alignment.Center) {
@@ -183,18 +272,28 @@ fun Reader(show:Int, dark:Boolean) {
                 }
             }
             if(now.book!=null) Row(Modifier.padding(12.dp,4.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                .background(colors.primaryContainer).clickable {player=true}.padding(12.dp,8.dp),
+                .background(colors.primaryContainer).clickable {play()}.padding(12.dp,8.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 Binding(now.book,34.dp)
                 Column(Modifier.weight(1f)) {
-                    Title(now.book.title,lines=1)
+                    Title(now.book.title, Modifier.clickable(onClickLabel = "Открыть книгу или серию") { openTitle(now.book) }, lines=1)
+                    AuthorLink(now.book, openAuthor, lines = 1)
                     Caption("Глава ${now.chapter+1}  ·  ${timecode(now.position)}")
                 }
                 PlayButton(now.playing,48.dp,Playback::toggle)
             }
-            if(book==null) NavigationBar(containerColor=colors.background,windowInsets=WindowInsets(0)) {
+            if(destinations.isEmpty()) NavigationBar(containerColor=colors.background,windowInsets=WindowInsets(0)) {
                 tabs.forEachIndexed { index,name ->
                     NavigationBarItem(tab==index,{tab=index},{Glyph(icons[index])},label={Text(name)})
+                }
+            }
+        }
+    }
+    authorChoices?.let { choice ->
+        Sheet("Авторы", { authorChoices = null }) {
+            LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                items(choice.authors.distinct()) { name ->
+                    SheetRow(name) { authorChoices = null; navigate("author", choice, name) }
                 }
             }
         }
@@ -217,7 +316,7 @@ fun Reader(show:Int, dark:Boolean) {
 }
 
 @Composable
-private fun Feature(b:Book,resume:Boolean,open:()->Unit) {
+private fun Feature(b:Book,resume:Boolean,open:()->Unit,openTitle:()->Unit,openAuthor:(Book)->Unit) {
     val accent = colors.primary
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp)).background(colors.primaryContainer)
         .clickable(onClick=open).padding(20.dp,18.dp),verticalAlignment=Alignment.CenterVertically,
@@ -228,9 +327,9 @@ private fun Feature(b:Book,resume:Boolean,open:()->Unit) {
                 Text(if(resume) "  Продолжить" else "  Книга дня",color=accent,fontSize=14.sp,fontWeight=bold)
             }
             Spacer(Modifier.height(10.dp))
-            Text(b.title,fontWeight=bold,fontSize=23.sp,lineHeight=25.sp,letterSpacing=(-.6).sp,maxLines=3,
+            Text(b.title,Modifier.clickable(onClickLabel = "Открыть книгу или серию", onClick = openTitle),fontWeight=bold,fontSize=23.sp,lineHeight=25.sp,letterSpacing=(-.6).sp,maxLines=3,
                 overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Caption(b.author,Modifier.padding(top=4.dp),2)
+            AuthorLink(b,openAuthor,Modifier.padding(top=4.dp))
             Spacer(Modifier.height(12.dp))
             if(resume) LinearProgressIndicator({Playback.progress(b.id)},Modifier.fillMaxWidth())
             else Row(verticalAlignment=Alignment.CenterVertically) {
@@ -243,13 +342,17 @@ private fun Feature(b:Book,resume:Boolean,open:()->Unit) {
 }
 
 @Composable
-private fun BookRow(b:Book,saved:Boolean,download:Download?,catalog:Boolean,open:()->Unit,save:()->Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick=open)
+internal fun BookRow(b:Book,saved:Boolean,download:Download?,catalog:Boolean,open:()->Unit,save:()->Unit,
+    openTitle:()->Unit,openAuthor:(Book)->Unit,showNumber:Boolean=false,selected:Boolean=false) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        .background(if(selected) colors.primaryContainer else Color.Transparent)
+        .clickable(onClickLabel = "О книге", onClick=open)
         .padding(start=5.dp,top=9.dp,bottom=9.dp),verticalAlignment=Alignment.CenterVertically) {
         Binding(b,76.dp)
         Column(Modifier.weight(1f).padding(start=16.dp,end=4.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-            Title(b.title)
-            Caption(b.author)
+            if(showNumber) Caption(b.cycleNumber?.let { "Книга $it" } ?: "Без номера", color = colors.primary)
+            Title(b.title, Modifier.clickable(onClickLabel = "Открыть книгу или серию", onClick = openTitle))
+            AuthorLink(b, openAuthor)
             if(b.narrator.isNotBlank()) Caption("Читает "+b.narrator)
             val info = when {
                 download?.complete==true -> "Скачано"

@@ -130,6 +130,10 @@ private class Panel(private val app: Context, player: Playing, theme: String) {
     private val toggle = if (book == null) open else PendingIntent.getBroadcast(
         app, 2, Intent(app, ToggleReceiver::class.java), flags
     )
+    private fun openCollection(action: String, requestCode: Int) = PendingIntent.getActivity(
+        app, requestCode, Intent(app, MainActivity::class.java).setAction(action)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags
+    )
     private val description = when {
         book == null -> R.string.widget_empty
         player.playing -> R.string.widget_pause
@@ -170,6 +174,10 @@ private class Panel(private val app: Context, player: Playing, theme: String) {
             setTextViewText(R.id.widget_author, book?.let {
                 it.author.ifBlank { it.narrator }
             } ?: empty)
+            setOnClickPendingIntent(R.id.widget_title,
+                if (book != null) openCollection("app.abooks.SERIES", 3) else open)
+            setOnClickPendingIntent(R.id.widget_author,
+                if (!book?.author.isNullOrBlank()) openCollection("app.abooks.AUTHOR", 4) else open)
             for (id in listOf(R.id.widget_title, R.id.widget_author)) {
                 if (Build.VERSION.SDK_INT >= 31 && overrideContext == null) {
                     setColor(id, "setTextColor", R.color.widget_text)

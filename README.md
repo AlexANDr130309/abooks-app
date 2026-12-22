@@ -1,4 +1,4 @@
-# ABooks Backend
+# ABooks
 
 Бэкенд для приложения-аудиокниотеки: поиск по каталогу `baza-knig.top` и получение прямых ссылок на MP3.
 Бэкенд **не хранит и не проксирует аудио**: приложение получает JSON со ссылками и качает/стримит файлы
@@ -16,6 +16,28 @@
 - Бэкенд задеплоен на Vercel: **https://abooks-app.vercel.app** (team `alexandr130309s-projects`, project `abooks-app`, region `fra1`).
 - Проверено на проде: `/api/health` → 200 (`books: 107318`), поиск, жанры, `manifest` (включая Range-загрузку MP3 с CDN).
 - Тесты: 22/22, `npm run typecheck` проходит.
+
+## Android и обновления
+
+**Установка с автообновлениями:** [скачать ABooks 1.3](https://abooks-android-updates.vercel.app/ABooks-4.apk).
+Версию 1.3 нужно один раз установить поверх предыдущей. Дальше приложение само проверяет обновления при открытии и предлагает кнопку «Обновить». При первом обновлении Android запросит разрешение на установку приложений из ABooks, затем потребуется подтвердить установку. Библиотека, загрузки, закладки и прогресс сохраняются.
+
+### Выпуск новой версии
+
+1. Увеличьте `versionCode` и обновите `versionName` в [android/app/build.gradle.kts](android/app/build.gradle.kts).
+2. Убедитесь, что доступны JDK 17, Android SDK 35 с Build Tools 35.0.0, Python 3 и Vercel CLI. Должны быть настроены `JAVA_HOME` и `ANDROID_HOME`, а Vercel CLI должен иметь доступ к команде `alexandr-shalanin`.
+3. Используйте существующий ключ подписи из приватной папки `android/signing/`. Храните резервную копию ключа и пароля вне GitHub.
+4. Из корня проекта запустите
+
+   ```bash
+   python3 android/scripts/publish.py
+   ```
+
+Скрипт запускает Android-тесты, собирает подписанный APK, проверяет сертификат и номер версии, публикует APK и метаданные на Vercel и сверяет SHA-256 опубликованного файла. Локальная копия доступна в `dist/ABooks.apk`. Для уже собранного и протестированного релиза можно использовать `--built`.
+
+Проект доставки APK — `abooks-android-updates` в команде `alexandr-shalanin`. Приложение получает метаданные из [latest.json](https://abooks-android-updates.vercel.app/latest.json). APK публикуется по адресу `https://abooks-android-updates.vercel.app/ABooks-<versionCode>.apk`. Хостинг каталога и публикация Android-релизов независимы. Коммит в GitHub сохраняет исходный код, а скрипт публикации выпускает обновление для пользователей.
+
+Подробное руководство по Android находится в [android/README.md](android/README.md).
 
 ---
 

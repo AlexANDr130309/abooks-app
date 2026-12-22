@@ -12,6 +12,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import kotlinx.coroutines.runBlocking
@@ -35,8 +37,7 @@ internal class ChapterSources(
 
     private val links = ChapterLinks(book, voice)
 
-    fun build(): List<ProgressiveMediaSource> {
-        val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+    fun items(): List<MediaItem> {
         return voice.tracks.mapIndexed { i, track ->
             val chapter = track.title.takeUnless { it.isBlank() || it.toIntOrNull() != null }
                 ?: "Глава ${i + 1}"
@@ -49,10 +50,10 @@ internal class ChapterSources(
                 .apply { book.coverUrl?.let { setArtworkUri(Uri.parse(it)) } }
                 .build()
             val id = "${book.id}/${voice.voiceId}/${track.index}"
-            val item = MediaItem.Builder().setMediaId(id).setUri("abooks://chapter/$id")
-                .setMimeType(MimeTypes.AUDIO_MPEG).setMediaMetadata(metadata).build()
             val source = DataSource.Factory { ChapterSource(upstream.createDataSource(), track.index) }
-            ProgressiveMediaSource.Factory(source, extractors).createMediaSource(item)
+            MediaItem.Builder().setTag(source).setMediaId(id).setUri("abooks://chapter/$id")
+                .setMimeType(MimeTypes.AUDIO_MPEG).setMediaMetadata(metadata).build()
+
         }
     }
 
@@ -72,6 +73,17 @@ internal class ChapterSources(
                 data.open(dataSpec.withUri(Uri.parse(links.resolve(number, file, rejected = url))))
             }
         }
+    }
+}
+
+// Media3 resumption and in-app playback must resolve the same local files and signed URLs.
+@OptIn(UnstableApi::class)
+internal class ChapterFactory(context: Context) : MediaSource.Factory by DefaultMediaSourceFactory(context) {
+    private val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val source = mediaItem.localConfiguration?.tag as DataSource.Factory
+        return ProgressiveMediaSource.Factory(source, extractors).createMediaSource(mediaItem)
     }
 }
 

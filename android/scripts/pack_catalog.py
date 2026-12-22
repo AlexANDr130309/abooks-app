@@ -1,6 +1,7 @@
 """Rebuild the small, read-only Android catalog from the backend snapshot."""
 
 import gzip
+import json
 import re
 import shutil
 import sqlite3
@@ -22,19 +23,55 @@ def terms(value):
     return INITIALS.sub(lambda m: "".join(c for c in m[0] if c.isalnum()), value)
 
 
+def identity(value):
+    return " ".join(value.lower().replace("ё", "е").split())
+
+
 def rows(source, genre_ids):
-    for (book_id, title, author, narrator, genres, slug, duration, cover,
+    for (book_id, title, author, authors_json, narrator, genres, slug, duration, cover,
          page, cycle, number) in source.execute("""
-        SELECT id, title, author, narrator, genres, primary_genre_slug,
+        SELECT id, title, author, authors_json, narrator, genres, primary_genre_slug,
                duration_sec, cover_url, page_url, cycle, cycle_number
         FROM books ORDER BY added_date DESC, id DESC
     """):
         cycle = cycle or ""
-        if number is not None:
-            cycle += f" · {number}"
-        words = terms(" ".join([title, author, narrator, genres, cycle]))
+        words = terms(" ".join([title, author, narrator, genres, cycle, str(number or "")]))
         yield (book_id, title, author, narrator, genres, duration or 0, cover, page,
-               cycle, genre_ids.get(slug), words)
+               cycle, genre_ids.get(slug), words, authors_json, number, identity(cycle))
+
+
+def build_relationships(target):
+    # Identical cycle names can refer to unrelated authors. Merge author groups
+    # only when they share authorship of a book within that cycle.
+    parents = {}
+    seen = {}
+    author_links = []
+    series_books = []
+
+    def root(book_id):
+        while parents[book_id] != book_id:
+            parents[book_id] = parents[parents[book_id]]
+            book_id = parents[book_id]
+        return book_id
+
+    for book_id, author, authors_json, cycle in target.execute(
+        "SELECT id, author, authors, cycle_key FROM books"
+    ):
+        names = json.loads(authors_json) or ([author] if author else [])
+        authors = set(identity(name) for name in names if name.strip())
+        author_links.extend((name, book_id) for name in sorted(authors))
+        if not cycle:
+            continue
+        parents[book_id] = book_id
+        series_books.append(book_id)
+        for name in authors or {""}:
+            key = (cycle, name)
+            other = seen.setdefault(key, book_id)
+            first, second = sorted((root(book_id), root(other)))
+            parents[second] = first
+    target.executemany("INSERT INTO book_authors VALUES (?, ?)", author_links)
+    target.executemany("UPDATE books SET series_id = ? WHERE id = ?",
+                       ((root(book_id), book_id) for book_id in series_books))
 
 
 def build(source, target):
@@ -43,9 +80,12 @@ def build(source, target):
     target.executescript("""
         CREATE TABLE genres(slug TEXT, title TEXT);
         CREATE TABLE books(
-            id INTEGER, title TEXT, author TEXT, narrator TEXT, genres TEXT,
-            duration INTEGER, cover TEXT, page TEXT, cycle TEXT, genre_id INTEGER, words TEXT
+            id INTEGER UNIQUE, title TEXT, author TEXT, narrator TEXT, genres TEXT,
+            duration INTEGER, cover TEXT, page TEXT, cycle TEXT, genre_id INTEGER, words TEXT,
+            authors TEXT, cycle_number INTEGER, cycle_key TEXT, series_id INTEGER
         );
+        CREATE TABLE book_authors(author_key TEXT, book_id INTEGER,
+            PRIMARY KEY(author_key, book_id)) WITHOUT ROWID;
     """)
     genres = source.execute("""
         SELECT primary_genre_slug, MIN(primary_genre) FROM books
@@ -54,8 +94,13 @@ def build(source, target):
     """).fetchall()
     target.executemany("INSERT INTO genres VALUES (?, ?)", genres)
     ids = {slug: n for n, (slug, _) in enumerate(genres, 1)}
-    target.executemany("INSERT INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows(source, ids))
+    target.executemany("""INSERT INTO books
+        (id, title, author, narrator, genres, duration, cover, page, cycle, genre_id,
+         words, authors, cycle_number, cycle_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows(source, ids))
+    build_relationships(target)
     target.execute("CREATE INDEX genre_filter ON books(genre_id)")
+    target.execute("CREATE INDEX series_filter ON books(series_id)")
     target.commit()
     total = target.execute("SELECT COUNT(DISTINCT id) FROM books").fetchone()[0]
     if total == 0 or total != source.execute("SELECT COUNT(*) FROM books").fetchone()[0]:
