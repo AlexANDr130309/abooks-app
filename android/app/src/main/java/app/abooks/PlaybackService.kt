@@ -10,7 +10,9 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.content.IntentCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -86,6 +88,27 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         session = MediaSession.Builder(this, player)
             .setSessionActivity(openPlayer)
             .setCallback(object : MediaSession.Callback {
+                override fun onMediaButtonEvent(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo,
+                    intent: Intent,
+                ): Boolean {
+                    // Media3 1.6 toggles playWhenReady even when another app has silenced us.
+                    // Only override that case. Leave cold starts and normal gestures to Media3.
+                    if (!player.playWhenReady || player.playbackSuppressionReason !=
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    ) return false
+                    val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                        ?: return false
+                    if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount != 0) return false
+                    when (key.keyCode) {
+                        KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> player.play()
+                        else -> return false
+                    }
+                    return true
+                }
+
                 override fun onPlaybackResumption(
                     mediaSession: MediaSession,
                     controller: MediaSession.ControllerInfo
@@ -226,8 +249,10 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val chapter = player.currentMediaItemIndex
         val duration = player.duration.takeIf { it > 0 } ?: if (chapter == now.chapter) now.duration else 0L
         val ended = player.playbackState == Player.STATE_ENDED
-        val playing = player.playWhenReady && !ended && player.playerError == null &&
-            player.playbackState != Player.STATE_IDLE
+        // ExoPlayer keeps playWhenReady set during transient audio focus loss.
+        val playing = player.playWhenReady &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            !ended && player.playerError == null && player.playbackState != Player.STATE_IDLE
         val position = if (ended && duration > 0) duration else player.currentPosition.coerceAtLeast(0)
         if (persist) lastSave = SystemClock.elapsedRealtime()
         Playback.publish(

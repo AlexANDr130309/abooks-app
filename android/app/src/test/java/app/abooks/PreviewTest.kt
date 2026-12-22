@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -23,6 +24,25 @@ import java.time.Duration
 @Config(sdk = [35], qualifiers = "w412dp-h880dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PreviewTest {
+    @Test fun recommendationsFromOldPlaybackPositionsWithoutListeningCounters() {
+        val app = RuntimeEnvironment.getApplication()
+        val book = EmbeddedCatalog.author(app, "Сапковский Анджей").first()
+        val oldLibrary = Library(listOf(Book(book.id, book.title)))
+        fun recommendations() = runBlocking { Listening.recommendations(app, oldLibrary) }
+        assertTrue(recommendations().isEmpty())
+        val voice = Voice(1, "Чтец", listOf(Track(1, "1", "https://example.org/1.mp3")))
+        val history = PlaybackHistory(app)
+        history.save(Playing(book, voice, position = 153000, duration = 383000))
+        val restored = recommendations()
+        assertTrue(restored.isNotEmpty())
+        assertTrue(restored.none { it.id == book.id })
+        assertTrue(restored.any { candidate ->
+            candidate.authors.any { it in book.authors } ||
+                candidate.genre.split(" / ").any { it in book.genre.split(" / ") }
+        })
+        assertEquals(153000L, history.restore(book, voice).position)
+    }
+
     @Test fun packagedCatalogAndPlaybackScreens() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
@@ -73,6 +93,7 @@ class PreviewTest {
 
         val selected = works.first().books.first()
         Shelf.saveVoice(selected, voice)
+        Playback.publish(Playing(book, voice))
         Playback.publish(Playing(selected, voice))
         Listening.record(activity, selected, 59000)
         assertTrue(runBlocking { Listening.recommendations(activity, Shelf.state.value) }.isEmpty())

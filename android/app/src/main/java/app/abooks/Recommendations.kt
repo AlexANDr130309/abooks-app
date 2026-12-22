@@ -27,15 +27,19 @@ internal object Listening {
 
     suspend fun recommendations(context: Context, library: Library): List<Book> = withContext(Dispatchers.IO) {
         val history = prefs(context).all
-        val ids = history.keys.mapNotNull { it.substringAfter(':').toIntOrNull() }.distinct()
+        val progress = PlaybackHistory(context).previousProgress()
+        val ids = (history.keys.mapNotNull { it.substringAfter(':').toIntOrNull() } + progress.keys).distinct()
+        if (ids.isEmpty()) return@withContext emptyList()
         val known = (library.books + library.later).associateBy(Book::id)
-        val listened = EmbeddedCatalog.byIds(context, ids).associateBy(Book::id) + known
+        // Old library entries can lack author or genre metadata. Prefer the bundled catalog.
+        val listened = known + EmbeddedCatalog.byIds(context, ids).associateBy(Book::id)
         val weights = listened.values.associateWith { book ->
             val seconds = ((history[book.id.toString()] as? Long) ?: 0L) / 1000
             val finished = history["done:${book.id}"] == true
             when {
                 finished -> 7.0
                 seconds >= 60 -> 1.0 + ln(seconds.coerceAtMost(14400) / 60.0)
+                book.id in progress -> 1.0 + 2.0 * progress.getValue(book.id)
                 else -> 0.0
             }
         }.filterValues { it > 0 }
@@ -60,15 +64,19 @@ internal class Interests(private val weights: Map<Book, Double>) {
         return scores.entries.sortedByDescending { it.value }.associate { it.toPair() }
     }
 
-    val authors = totals { it.authors.map(::catalogIdentity) }
+    val authors = totals { book ->
+        book.authors.ifEmpty { listOf(book.author) }.map(::catalogIdentity).filter(String::isNotBlank)
+    }
     val genres = totals(::genresOf)
     private fun identity(book: Book) = catalogIdentity(book.author + " " + book.title)
 
     fun choose(candidates: List<Book>, known: Collection<Book>): List<Book> {
         val excluded = known.mapTo(mutableSetOf(), ::identity)
+        val excludedIds = known.mapTo(mutableSetOf(), Book::id)
         val series = mutableSetOf<String>()
         val counts = mutableMapOf<String, Int>()
         val ranked = candidates.distinctBy(Book::id)
+            .filterNot { it.id in excludedIds }
             .filter { it.cycleNumber == null || it.cycleNumber == 1 }
             .map { book ->
                 val author = book.authors.maxOfOrNull { authors[catalogIdentity(it)] ?: 0.0 } ?: 0.0

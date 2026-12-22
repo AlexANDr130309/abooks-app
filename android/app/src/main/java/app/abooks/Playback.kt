@@ -42,6 +42,24 @@ data class Mark(val chapter: Int, val position: Long)
 
 /** Restore only the last *played* voice. Downloads can change Shelf's first voice independently. */
 internal class PlaybackHistory(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("playback", Context.MODE_PRIVATE))
+
+    // Older versions saved positions before the listening-time counter existed.
+    // Use these as a hint only. Seeking is not a measurement of listening time.
+    fun previousProgress(): Map<Int, Float> {
+        val saved = prefs.all
+        return buildMap {
+            for ((key, value) in saved) {
+                if (!key.startsWith("progress:") || value !is Float) continue
+                val id = key.substringAfter(':').toIntOrNull() ?: continue
+                val track = "$id:${saved["voice:$id"]}"
+                val chapter = saved["chapter:$track"] as? Int ?: 0
+                val position = saved["position:$track"] as? Long ?: 0L
+                if (chapter > 0 || position >= 60_000 || value >= 1f) put(id, value.coerceIn(0f, 1f))
+            }
+        }
+    }
+
     var speed: Float
         get() = prefs.getFloat("speed", 1f)
         set(value) { prefs.edit().putFloat("speed", value).apply() }
@@ -116,7 +134,7 @@ object Playback {
 
     fun init(context: Context) {
         app = context.applicationContext
-        history = PlaybackHistory(app.getSharedPreferences("playback", Context.MODE_PRIVATE))
+        history = PlaybackHistory(app)
         current.value = history.last(Shelf::book, Shelf::voices)
         bookmarks.value = history.marks(current.value)
     }
@@ -165,8 +183,11 @@ object Playback {
 
     fun toggle() {
         val now = current.value
-        if (!now.playing) start(now)
-        else service?.pausePlayback() ?: publish(now.copy(playing = false, loading = false))
+        if (!now.playing) start(now) else pause()
+    }
+
+    private fun pause() {
+        service?.pausePlayback() ?: publish(current.value.copy(playing = false, loading = false))
     }
 
     fun skip(seconds: Int) {
@@ -213,7 +234,8 @@ object Playback {
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0) {
                 sleep(0)
-                if (current.value.playing) toggle()
+                // Cancel pending automatic resumption even while audio focus is elsewhere.
+                pause()
             } else {
                 current.value = current.value.copy(sleepMinutes = ((remaining + 59999) / 60000).toInt())
                 handler.postDelayed(this, minOf(remaining, 1000L))

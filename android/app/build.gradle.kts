@@ -21,8 +21,8 @@ android {
         applicationId = "app.abooks"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         buildConfigField("String", "API_BASE_URL", "\""+config("API_BASE_URL").trimEnd('/')+"\"")
         buildConfigField("String", "API_KEY", "\""+config("API_KEY")+"\"")
     }
